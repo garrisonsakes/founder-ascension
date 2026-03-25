@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crystalline DNA — Founder Ascension</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { overflow: hidden; background: #060612; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+// ── Config ─────────────────────────────────────────
+const HELIX_POINTS = 300;
+const HELIX_RADIUS = 1.0;
+const HELIX_HEIGHT = 16;
+const HELIX_TURNS = 4.5;
+const TUBE_RADIUS = 0.12;
+const TUBE_SEGMENTS = 16;
+const RUNG_COUNT = 40;
+const RUNG_RADIUS = 0.035;
+const FLOW_PARTICLES = 150;
+const BOKEH_PARTICLES = 400;
+
+// ── Renderer ───────────────────────────────────────
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.3;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x060612);
+
+const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 200);
+camera.position.set(0, 0, 8);
+
+// ── Post-processing ────────────────────────────────
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(
+  new THREE.Vector2(window.innerWidth, window.innerHeight),
+  2.2, 0.6, 0.25
+);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+// ── Resize ─────────────────────────────────────────
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  composer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// ── Mouse ──────────────────────────────────────────
+const mouse = new THREE.Vector2(0, 0);
+const targetMouse = new THREE.Vector2(0, 0);
+window.addEventListener('pointermove', (e) => {
+  targetMouse.x = (e.clientX / window.innerWidth) * 2 - 1;
+  targetMouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+});
+
+// ── Fresnel Crystal Strand Shader ──────────────────
+const strandVertexShader = /* glsl */`
+  uniform float uTime;
+  varying vec3 vNormal;
+  varying vec3 vViewDir;
+  varying float vT;
+  varying vec3 vWorldPos;
+
+  void main() {
+    vNormal = normalize(normalMatrix * normal);
+    vec4 worldPos = modelMatrix * vec4(position, 1.0);
+    vWorldPos = worldPos.xyz;
+    vViewDir = normalize(cameraPosition - worldPos.xyz);
+    vT = (position.y + 8.0) / 16.0;
+    gl_Position = projectionMatrix * viewMatrix * worldPos;
+  }
+`;
+
+const strandFragmentShader = /* glsl */`
+  uniform float uTime;
+  uniform vec3 uColor1;
+  uniform vec3 uColor2;
+  varying vec3 vNormal;
+  varying vec3 vViewDir;
+  varying float vT;
+  varying vec3 vWorldPos;
+
+  void main() {
+    // Fresnel rim glow — bright at edges, darker at center
+    float fresnel = pow(1.0 - max(dot(vNormal, vViewDir), 0.0), 2.5);
+
+    // Color gradient along strand
+    float colorMix = vT + 0.15 * sin(uTime * 0.7 + vT * 4.0);
+    vec3 baseColor = mix(uColor1, uColor2, colorMix);
+
+    // Inner glow pulse
+    float pulse = 0.7 + 0.3 * sin(vT * 12.566 - uTime * 2.0);
+
+    // Crystal core (brighter inside) + rim glow
+    vec3 core = baseColor * pulse * 0.6;
+    vec3 rim = baseColor * fresnel * 2.5;
+
+    // Specular highlight
+    vec3 lightDir = normalize(vec3(0.3, 1.0, 0.5));
+    float spec = pow(max(dot(reflect(-lightDir, vNormal), vViewDir), 0.0), 32.0);
+    vec3 specColor = vec3(0.7, 0.8, 1.0) * spec * 0.8;
+
+    vec3 final = core + rim + specColor;
+    gl_FragColor = vec4(final, 0.92);
+  }
+`;
+
+// ── Build Helix ────────────────────────────────────
+function buildStrandCurve(offset) {
+  const pts = [];
+  for (let i = 0; i < HELIX_POINTS; i++) {
+    const t = i / (HELIX_POINTS - 1);
+    const angle = t * Math.PI * 2 * HELIX_TURNS + offset;
+    const y = (t - 0.5) * HELIX_HEIGHT;
+    pts.push(new THREE.Vector3(
+      Math.cos(angle) * HELIX_RADIUS, y, Math.sin(angle) * HELIX_RADIUS
+    ));
+  }
+  return new THREE.CatmullRomCurve3(pts);
+}
+
+const helixGroup = new THREE.Group();
+
+// Strand 1 — electric blue to purple
+const curve1 = buildStrandCurve(0);
+const strand1Geo = new THREE.TubeGeometry(curve1, HELIX_POINTS * 2, TUBE_RADIUS, TUBE_SEGMENTS, false);
+const strand1Mat = new THREE.ShaderMaterial({
+  vertexShader: strandVertexShader,
+  fragmentShader: strandFragmentShader,
+  uniforms: {
+    uTime: { value: 0 },
+    uColor1: { value: new THREE.Color('#2563EB') },
+    uColor2: { value: new THREE.Color('#7C3AED') },
+  },
+  transparent: true,
+  side: THREE.DoubleSide,
+});
+helixGroup.add(new THREE.Mesh(strand1Geo, strand1Mat));
+
+// Strand 2 — sky blue to indigo
+const curve2 = buildStrandCurve(Math.PI);
+const strand2Geo = new THREE.TubeGeometry(curve2, HELIX_POINTS * 2, TUBE_RADIUS, TUBE_SEGMENTS, false);
+const strand2Mat = new THREE.ShaderMaterial({
+  vertexShader: strandVertexShader,
+  fragmentShader: strandFragmentShader,
+  uniforms: {
+    uTime: { value: 0 },
+    uColor1: { value: new THREE.Color('#3B82F6') },
+    uColor2: { value: new THREE.Color('#818CF8') },
+  },
+  transparent: true,
+  side: THREE.DoubleSide,
+});
+helixGroup.add(new THREE.Mesh(strand2Geo, strand2Mat));
+
+// ── Cylinder Rungs (physical bridges) ──────────────
+const rungColors = [
+  new THREE.Color('#3B82F6'),
+  new THREE.Color('#2563EB'),
+  new THREE.Color('#60A5FA'),
+  new THREE.Color('#818CF8'),
+  new THREE.Color('#7C3AED'),
+  new THREE.Color('#93C5FD'),
+];
+
+for (let i = 0; i < RUNG_COUNT; i++) {
+  const t = (i + 0.5) / RUNG_COUNT;
+  const angle = t * Math.PI * 2 * HELIX_TURNS;
+  const y = (t - 0.5) * HELIX_HEIGHT;
+
+  const p1 = new THREE.Vector3(
+    Math.cos(angle) * HELIX_RADIUS, y, Math.sin(angle) * HELIX_RADIUS
+  );
+  const p2 = new THREE.Vector3(
+    Math.cos(angle + Math.PI) * HELIX_RADIUS, y, Math.sin(angle + Math.PI) * HELIX_RADIUS
+  );
+
+  const mid = new THREE.Vector3().addVectors(p1, p2).multiplyScalar(0.5);
+  const length = p1.distanceTo(p2);
+  const dir = new THREE.Vector3().subVectors(p2, p1).normalize();
+
+  const rungGeo = new THREE.CylinderGeometry(RUNG_RADIUS, RUNG_RADIUS, length, 6, 1);
+  const color = rungColors[i % rungColors.length];
+  const rungMat = new THREE.MeshBasicMaterial({
+    color: color,
+    transparent: true,
+    opacity: 0.6 + (i % 3) * 0.1,
+  });
+
+  const rung = new THREE.Mesh(rungGeo, rungMat);
+  rung.position.copy(mid);
+
+  // Orient cylinder along the rung direction
+  const quat = new THREE.Quaternion();
+  quat.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+  rung.setRotationFromQuaternion(quat);
+
+  helixGroup.add(rung);
+}
+
+scene.add(helixGroup);
+
+// ── Sprite texture for particles ───────────────────
+function createSprite(size = 128) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(size/2, size/2, 0, size/2, size/2, size/2);
+  g.addColorStop(0, 'rgba(255,255,255,1)');
+  g.addColorStop(0.12, 'rgba(200,220,255,0.9)');
+  g.addColorStop(0.35, 'rgba(100,160,255,0.3)');
+  g.addColorStop(0.7, 'rgba(60,100,255,0.05)');
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
+}
+const spriteTex = createSprite();
+
+// ── Flow Particles (along strands) ─────────────────
+const flowPos = new Float32Array(FLOW_PARTICLES * 3);
+const flowSizes = new Float32Array(FLOW_PARTICLES);
+const flowSpeeds = new Float32Array(FLOW_PARTICLES);
+const flowPhases = new Float32Array(FLOW_PARTICLES);
+
+for (let i = 0; i < FLOW_PARTICLES; i++) {
+  const t = Math.random();
+  const strand = Math.random() > 0.5 ? 0 : Math.PI;
+  const angle = t * Math.PI * 2 * HELIX_TURNS + strand;
+  const y = (t - 0.5) * HELIX_HEIGHT;
+  const r = HELIX_RADIUS * (0.85 + Math.random() * 0.3);
+  flowPos[i*3] = Math.cos(angle) * r;
+  flowPos[i*3+1] = y;
+  flowPos[i*3+2] = Math.sin(angle) * r;
+  flowSizes[i] = 3.0 + Math.random() * 5.0;
+  flowSpeeds[i] = 0.004 + Math.random() * 0.008;
+  flowPhases[i] = Math.random() * Math.PI * 2;
+}
+
+const flowGeo = new THREE.BufferGeometry();
+flowGeo.setAttribute('position', new THREE.BufferAttribute(flowPos, 3));
+flowGeo.setAttribute('aSize', new THREE.BufferAttribute(flowSizes, 1));
+flowGeo.setAttribute('aPhase', new THREE.BufferAttribute(flowPhases, 1));
+
+const flowMat = new THREE.ShaderMaterial({
+  vertexShader: /* glsl */`
+    attribute float aSize;
+    attribute float aPhase;
+    uniform float uTime;
+    varying float vAlpha;
+    void main() {
+      float pulse = 0.5 + 0.5 * sin(uTime * 4.0 + aPhase);
+      vAlpha = 0.5 + 0.5 * pulse;
+      vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+      gl_PointSize = aSize * pulse * (250.0 / -mvPos.z);
+      gl_Position = projectionMatrix * mvPos;
+    }
+  `,
+  fragmentShader: /* glsl */`
+    uniform sampler2D uSprite;
+    varying float vAlpha;
+    void main() {
+      float a = texture2D(uSprite, gl_PointCoord).r;
+      gl_FragColor = vec4(0.7, 0.85, 1.0, a * vAlpha);
+    }
+  `,
+  uniforms: {
+    uTime: { value: 0 },
+    uSprite: { value: spriteTex },
+  },
+  transparent: true,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+});
+
+const flowPoints = new THREE.Points(flowGeo, flowMat);
+helixGroup.add(flowPoints);
+
+// ── Bokeh Background Particles ─────────────────────
+const bokehPos = new Float32Array(BOKEH_PARTICLES * 3);
+const bokehSizes = new Float32Array(BOKEH_PARTICLES);
+const bokehPhases = new Float32Array(BOKEH_PARTICLES);
+
+for (let i = 0; i < BOKEH_PARTICLES; i++) {
+  bokehPos[i*3] = (Math.random() - 0.5) * 30;
+  bokehPos[i*3+1] = (Math.random() - 0.5) * 25;
+  bokehPos[i*3+2] = -5 + (Math.random() - 0.5) * 20;
+  bokehSizes[i] = 2.0 + Math.random() * 8.0;
+  bokehPhases[i] = Math.random() * Math.PI * 2;
+}
+
+const bokehGeo = new THREE.BufferGeometry();
+bokehGeo.setAttribute('position', new THREE.BufferAttribute(bokehPos, 3));
+bokehGeo.setAttribute('aSize', new THREE.BufferAttribute(bokehSizes, 1));
+bokehGeo.setAttribute('aPhase', new THREE.BufferAttribute(bokehPhases, 1));
+
+const bokehMat = new THREE.ShaderMaterial({
+  vertexShader: /* glsl */`
+    attribute float aSize;
+    attribute float aPhase;
+    uniform float uTime;
+    varying float vAlpha;
+    void main() {
+      float flicker = 0.3 + 0.7 * sin(uTime * 0.5 + aPhase);
+      vAlpha = flicker * 0.25;
+      vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+      gl_PointSize = aSize * flicker * (200.0 / -mvPos.z);
+      gl_Position = projectionMatrix * mvPos;
+    }
+  `,
+  fragmentShader: /* glsl */`
+    uniform sampler2D uSprite;
+    varying float vAlpha;
+    void main() {
+      float a = texture2D(uSprite, gl_PointCoord).r;
+      vec3 color = mix(vec3(0.2, 0.4, 1.0), vec3(0.5, 0.3, 1.0), gl_PointCoord.y);
+      gl_FragColor = vec4(color, a * vAlpha);
+    }
+  `,
+  uniforms: {
+    uTime: { value: 0 },
+    uSprite: { value: spriteTex },
+  },
+  transparent: true,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+});
+
+scene.add(new THREE.Points(bokehGeo, bokehMat));
+
+// ── Pause on hidden ────────────────────────────────
+let paused = false;
+document.addEventListener('visibilitychange', () => { paused = document.hidden; });
+
+// ── Animation ──────────────────────────────────────
+const clock = new THREE.Clock();
+
+function animate() {
+  requestAnimationFrame(animate);
+  if (paused) return;
+
+  const t = clock.getElapsedTime();
+  mouse.lerp(targetMouse, 0.04);
+
+  // Uniforms
+  strand1Mat.uniforms.uTime.value = t;
+  strand2Mat.uniforms.uTime.value = t;
+  flowMat.uniforms.uTime.value = t;
+  bokehMat.uniforms.uTime.value = t;
+
+  // Rotation
+  helixGroup.rotation.y = t * 0.1;
+
+  // Mouse tilt
+  helixGroup.rotation.x += (mouse.y * 0.2 - helixGroup.rotation.x) * 0.03;
+  helixGroup.rotation.z += (-mouse.x * 0.1 - helixGroup.rotation.z) * 0.03;
+
+  // Flow particles upward
+  const pos = flowGeo.attributes.position.array;
+  for (let i = 0; i < FLOW_PARTICLES; i++) {
+    pos[i*3+1] += flowSpeeds[i];
+    if (pos[i*3+1] > HELIX_HEIGHT / 2) {
+      pos[i*3+1] = -HELIX_HEIGHT / 2;
+      const tt = Math.random();
+      const strand = Math.random() > 0.5 ? 0 : Math.PI;
+      const angle = tt * Math.PI * 2 * HELIX_TURNS + strand;
+      const r = HELIX_RADIUS * (0.85 + Math.random() * 0.3);
+      pos[i*3] = Math.cos(angle) * r;
+      pos[i*3+2] = Math.sin(angle) * r;
+    }
+  }
+  flowGeo.attributes.position.needsUpdate = true;
+
+  // Camera breathing
+  camera.position.x = Math.sin(t * 0.12) * 0.4;
+  camera.position.y = Math.cos(t * 0.08) * 0.3;
+  camera.lookAt(0, 0, 0);
+
+  composer.render();
+}
+animate();
+</script>
+</body>
+</html>

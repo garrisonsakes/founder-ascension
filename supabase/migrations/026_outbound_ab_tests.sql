@@ -1,0 +1,22 @@
+CREATE TABLE IF NOT EXISTS outbound_ab_tests (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  campaign_id UUID NOT NULL REFERENCES outbound_campaigns(id),
+  step_number INTEGER NOT NULL,
+  variant_a_template_id UUID REFERENCES outbound_templates(id),
+  variant_b_template_id UUID REFERENCES outbound_templates(id),
+  split_ratio REAL DEFAULT 0.5,
+  status TEXT DEFAULT 'running',
+  metric TEXT DEFAULT 'reply_rate',
+  variant_a_sent INTEGER DEFAULT 0,
+  variant_a_opens INTEGER DEFAULT 0,
+  variant_a_replies INTEGER DEFAULT 0,
+  variant_a_bookings INTEGER DEFAULT 0,
+  variant_b_sent INTEGER DEFAULT 0,
+  variant_b_opens INTEGER DEFAULT 0,
+  variant_b_replies INTEGER DEFAULT 0,
+  variant_b_bookings INTEGER DEFAULT 0,
+  winner TEXT,
+  confidence REAL,
+  created_at TIMESTAMPTZ DEFAULT now(),
+  completed_at TIMESTAMPTZ
+);
